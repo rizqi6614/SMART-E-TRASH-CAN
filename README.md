@@ -21,15 +21,13 @@ Sistem monitoring dan automasi tempat sampah pintar 3 kategori (**Organik**, **A
 
 | Komponen | Pin ESP32 | Keterangan |
 | :--- | :--- | :--- |
-| **Matrix DIN** | GPIO 32 | Tersambung paralel ke semua panel |
-| **Matrix CLK** | GPIO 33 | Tersambung paralel ke semua panel |
-| **Matrix CS Kiri** | GPIO 23 | CS Panel 1 |
-| **Matrix CS Tengah**| GPIO 16 | CS Panel 2 |
-| **Matrix CS Kanan** | GPIO 17 | CS Panel 3 |
+| **Matrix DIN** | GPIO 32 | Ke DIN panel 1 (lalu DOUT panel 1 -> DIN panel 2, DOUT panel 2 -> DIN panel 3) |
+| **Matrix CLK** | GPIO 33 | Tersambung paralel ke semua panel (dijumper bersama) |
+| **Matrix CS** | GPIO 23 | Tersambung paralel ke pin CS semua panel (dijumper bersama) |
 | **Sensor Luar (Orang)** | Trig: 2, 4 \| Echo: 34, 35 | Echo wajib divider 1k/2k ohm |
 | **Sensor Dalam (Isi)** | Trig: 13, 14, 15 \| Echo: 36, 39, 19 | Echo wajib divider 1k/2k ohm |
 | **Servo Motor (3x)** | GPIO 21, 22, 25 | Organik, Anorganik, B3 |
-| **DFPlayer Mini** | RX: GPIO 27 \| TX: GPIO 26 | TX ESP32 ke RX DFPlayer via resistor 1k |
+| **DFPlayer Mini** | RX2: GPIO 16 \| TX2: GPIO 17 | GPIO 16 <- TX DFPlayer, GPIO 17 -> RX DFPlayer (via resistor 1k) |
 
 ---
 

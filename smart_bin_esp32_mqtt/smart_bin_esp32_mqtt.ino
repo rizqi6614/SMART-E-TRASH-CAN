@@ -7,17 +7,15 @@
  * Gerakan Servo Cepat & Responsif (~0.25s)
  * =================================================================================
  *
- * MAX7219: 3 panel 4-in-1, DIN & CLK paralel, CS TERPISAH -> 1 layar 96 kolom
- *   ESP32 GPIO32 -> DIN semua panel (paralel)
- *   ESP32 GPIO33 -> CLK semua panel (paralel)
- *   ESP32 GPIO23 -> CS panel KIRI
- *   ESP32 GPIO16 -> CS panel TENGAH
- *   ESP32 GPIO17 -> CS panel KANAN
- *   VCC & GND semua panel disambung bersama (DOUT tidak dipakai)
+ * MAX7219 (3 panel 4-in-1 = 12 modul 8x8 = 96 kolom total, 1 PIN CS: GPIO 23):
+ *   ESP32 GPIO32 -> DIN panel 1 (lalu DOUT panel 1 -> DIN panel 2, DOUT panel 2 -> DIN panel 3)
+ *   ESP32 GPIO33 -> CLK semua panel (dijumper bersama)
+ *   ESP32 GPIO23 -> CS semua panel (dijumper bersama)
+ *   VCC & GND semua panel disambung bersama
  *
- * DFPLAYER MINI:
- *   ESP32 GPIO27 (RX) <- TX DFPlayer Mini
- *   ESP32 GPIO26 (TX) -> RX DFPlayer Mini (via resistor 1k ohm)
+ * DFPLAYER MINI (HardwareSerial UART2):
+ *   ESP32 GPIO16 (RX2) <- TX DFPlayer Mini
+ *   ESP32 GPIO17 (TX2) -> RX DFPlayer Mini (via resistor 1k ohm)
  *   File SD Card (FAT32, langsung di root folder):
  *     0001.mp3 = "Terima kasih"
  *     0002.mp3 = "Maaf, tong penuh"
@@ -63,8 +61,8 @@
 
 // ================= PENGATURAN WI-FI & MQTT =================
 // Silakan sesuaikan nama WiFi dan Password di bawah ini:
-const char *WIFI_SSID    = "NAMA_WIFI_ANDA";      // Masukkan SSID Wi-Fi
-const char *WIFI_PASS    = "PASSWORD_WIFI_ANDA";  // Masukkan Password Wi-Fi
+const char *WIFI_SSID    = "rizqi’s iPhone";      // Masukkan SSID Wi-Fi
+const char *WIFI_PASS    = "rizqimaulana";        // Masukkan Password Wi-Fi
 
 // Broker MQTT shiftr.io sesuai konfigurasi Dashboard (app.js)
 const char *MQTT_BROKER  = "smartnose.cloud.shiftr.io";
@@ -91,25 +89,25 @@ void kirimMqtt(const char *subtopic, const char *payload, bool retain = true);
 void simpanPengaturanMatrix();
 void muatPengaturanMatrix();
 
-// ================= MATRIX =================
+// ================= MATRIX (1 PIN CS: GPIO 23, SISANYA DIJUMPER) =================
 #define JUMLAH_PANEL 3
-#define MATRIX_PER_PANEL 4                          // 1 panel = 4 matriks 8x8
-#define KOLOM_PANEL (MATRIX_PER_PANEL * 8)          // 32
-#define LEBAR_LAYAR (JUMLAH_PANEL * KOLOM_PANEL)    // 96
-#define DATA_PIN 32
-#define CLK_PIN 33
-#define MATRIX_INTENSITY 3                          // 0-15
-#define MATRIX_CHAR_SPACE 1                         // jarak antar huruf (kolom)
+#define MATRIX_PER_PANEL 4                            // 1 panel = 4 matriks 8x8
+#define TOTAL_MODUL (JUMLAH_PANEL * MATRIX_PER_PANEL) // 12 modul (96 kolom)
+#define KOLOM_PANEL (MATRIX_PER_PANEL * 8)            // 32 kolom per panel
+#define LEBAR_LAYAR (TOTAL_MODUL * 8)                 // 96 kolom total
+#define DATA_PIN 32                                   // DIN ESP32 -> DIN panel 1
+#define CLK_PIN 33                                    // CLK ESP32 -> CLK semua panel (dijumper)
+#define CS_PIN 23                                     // CS ESP32 -> CS semua panel (dijumper)
+#define MATRIX_INTENSITY 3                            // 0-15
+#define MATRIX_CHAR_SPACE 1                           // jarak antar huruf (kolom)
 
-// Urutan CS: panel paling KIRI -> paling KANAN (sesuai posisi fisik)
-const uint8_t PIN_CS_MATRIX[JUMLAH_PANEL] = {23, 16, 17};
-MD_MAX72XX *mx[JUMLAH_PANEL] = {nullptr, nullptr, nullptr};
+MD_MAX72XX *mx = nullptr;
 
 // ===== KALIBRASI MATRIX (Tersimpan otomatis permanen ke NVS Flash) =====
 bool modeKalibrasi = false;                     // default false jika sudah tersimpan; kirim 'k' utk kalibrasi
 bool balikBaris = false;                        // true jika huruf terbalik atas-bawah
 bool BALIK_KOLOM_PANEL[JUMLAH_PANEL] = {true, true, true};
-uint8_t urutanPanel[JUMLAH_PANEL] = {0, 1, 2};  // posisi layar -> indeks panel (CS)
+uint8_t urutanPanel[JUMLAH_PANEL] = {0, 1, 2};  // posisi layar -> indeks panel
 uint8_t hwIdx = 0;
 const MD_MAX72XX::moduleType_t HW_LIST[4] = {
   MD_MAX72XX::FC16_HW, MD_MAX72XX::GENERIC_HW,
@@ -162,13 +160,16 @@ uint8_t balikBit(uint8_t b) {
   return b;
 }
 
-// Tulis 1 kolom global (0..95) ke panel & kolom lokal yang benar
+// Tulis 1 kolom global (0..95) ke panel & kolom fisik yang benar
 void tulisKolom(uint16_t x, uint8_t val) {
+  if (!mx) return;
   uint8_t posisi = x / KOLOM_PANEL;
   uint8_t lokal = x % KOLOM_PANEL;
   uint8_t c = BALIK_KOLOM_PANEL[posisi] ? (KOLOM_PANEL - 1 - lokal) : lokal;
+  uint8_t targetPanel = urutanPanel[posisi];
+  uint16_t globalCol = (targetPanel * KOLOM_PANEL) + c;
   if (balikBaris) val = balikBit(val);
-  mx[urutanPanel[posisi]]->setColumn(c, val);
+  mx->setColumn(globalCol, val);
 }
 
 // ================= PIN =================
@@ -176,15 +177,15 @@ void tulisKolom(uint16_t x, uint8_t val) {
 #define JUMLAH_LUAR 2
 
 const int PIN_TRIG_LUAR[JUMLAH_LUAR] = {2, 4};
-const int PIN_ECHO_LUAR[JUMLAH_LUAR] = {34, 35};   // via divider 1k/2k
+const int PIN_ECHO_LUAR[JUMLAH_LUAR] = {34, 35};      // via divider 1k/2k
 const int PIN_TRIG_DALAM[JUMLAH_TONG] = {13, 14, 15};
 const int PIN_ECHO_DALAM[JUMLAH_TONG] = {36, 39, 19}; // via divider 1k/2k
 const int PIN_SERVO[JUMLAH_TONG] = {21, 22, 25};
 const char *NAMA_TONG[JUMLAH_TONG] = {"ORGANIK", "ANORGANIK", "B3"};
 
-// ================= DFPLAYER =================
-#define PIN_MP3_RX 27  // RX ESP32  <- TX DFPlayer
-#define PIN_MP3_TX 26  // TX ESP32  -> RX DFPlayer (via resistor 1k)
+// ================= DFPLAYER (GPIO 16 & 17) =================
+#define PIN_MP3_RX 16  // RX ESP32 (RX2) <- TX DFPlayer Mini
+#define PIN_MP3_TX 17  // TX ESP32 (TX2) -> RX DFPlayer Mini (via resistor 1k)
 
 HardwareSerial mp3Serial(2);   // UART2
 DFRobotDFPlayerMini player;
@@ -292,6 +293,8 @@ void updateServo() {
 }
 
 // ================= SUARA =================
+void kirimMqtt(const char *subtopic, const char *payload, bool retain = true);
+
 void putarSuara(int track) {
   if (track == 1) statusDfplayer = "Track 1: Terima Kasih";
   else if (track == 2) statusDfplayer = "Track 2: Maaf Penuh";
@@ -307,7 +310,7 @@ void inisialisasiDFPlayer() {
   mp3Serial.begin(9600, SERIAL_8N1, PIN_MP3_RX, PIN_MP3_TX);
   delay(1000); // beri waktu DFPlayer boot
 
-  Serial.println("Menghubungkan ke DFPlayer...");
+  Serial.println("Menghubungkan ke DFPlayer (Pin 16 RX, 17 TX)...");
   if (!player.begin(mp3Serial, /*isACK=*/true, /*doReset=*/true)) {
     Serial.println("[WARN] DFPlayer gagal! Cek wiring, resistor 1k & SD card. Sistem lanjut tanpa suara.");
     mp3Siap = false;
@@ -342,15 +345,13 @@ void updateDFPlayer() {
   }
 }
 
-// ================= MATRIX (3 PANEL, CS TERPISAH) =================
+// ================= MATRIX (1 PIN CS: GPIO 23, 12 MODUL 8x8) =================
 void inisialisasiMatrix() {
-  for (uint8_t p = 0; p < JUMLAH_PANEL; p++) {
-    if (mx[p]) { delete mx[p]; mx[p] = nullptr; }
-    mx[p] = new MD_MAX72XX(HW_LIST[hwIdx], DATA_PIN, CLK_PIN, PIN_CS_MATRIX[p], MATRIX_PER_PANEL);
-    mx[p]->begin();
-    mx[p]->control(MD_MAX72XX::INTENSITY, MATRIX_INTENSITY);
-    mx[p]->clear();
-  }
+  if (mx) { delete mx; mx = nullptr; }
+  mx = new MD_MAX72XX(HW_LIST[hwIdx], DATA_PIN, CLK_PIN, CS_PIN, TOTAL_MODUL);
+  mx->begin();
+  mx->control(MD_MAX72XX::INTENSITY, MATRIX_INTENSITY);
+  mx->clear();
 }
 
 // Ubah teks jadi deretan kolom, dengan ruang kosong di awal & akhir
@@ -361,7 +362,7 @@ void siapkanKolom(const char *t) {
   uint8_t buf[12];
   for (const char *p = t; *p; p++) {
     if (jumlahKolom + 12 + MATRIX_CHAR_SPACE + LEBAR_LAYAR > sizeof(kolomBuf)) break;
-    uint8_t w = mx[0]->getChar((uint8_t)*p, sizeof(buf), buf);
+    uint8_t w = mx->getChar((uint8_t)*p, sizeof(buf), buf);
     for (uint8_t i = 0; i < w; i++) kolomBuf[jumlahKolom++] = buf[i];
     for (uint8_t s = 0; s < MATRIX_CHAR_SPACE; s++) kolomBuf[jumlahKolom++] = 0;
   }
@@ -369,16 +370,13 @@ void siapkanKolom(const char *t) {
   for (uint16_t i = 0; i < LEBAR_LAYAR; i++) kolomBuf[jumlahKolom++] = 0;
 }
 
-// Gambar satu frame ke ketiga panel
+// Gambar satu frame ke panel 96 kolom
 void gambarFrame(uint16_t offset) {
-  for (uint8_t p = 0; p < JUMLAH_PANEL; p++)
-    mx[p]->control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
-
+  if (!mx) return;
+  mx->control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
   for (uint16_t x = 0; x < LEBAR_LAYAR; x++)
     tulisKolom(x, kolomBuf[offset + x]);
-
-  for (uint8_t p = 0; p < JUMLAH_PANEL; p++)
-    mx[p]->control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
+  mx->control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
 }
 
 // Garis vertikal menyapu dari kolom 0 sampai 95 (untuk kalibrasi)
@@ -388,12 +386,11 @@ void kalibrasi() {
   if (millis() - t < 60) return;
   t = millis();
 
-  for (uint8_t p = 0; p < JUMLAH_PANEL; p++)
-    mx[p]->control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
+  if (!mx) return;
+  mx->control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
   for (uint16_t x = 0; x < LEBAR_LAYAR; x++)
     tulisKolom(x, (x == pos) ? 0xFF : 0x00);
-  for (uint8_t p = 0; p < JUMLAH_PANEL; p++)
-    mx[p]->control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
+  mx->control(MD_MAX72XX::UPDATE, MD_MAX72XX::ON);
 
   pos = (pos + 1) % LEBAR_LAYAR;
 }
@@ -430,7 +427,7 @@ void handleSerial() {
   }
 }
 
-// Running text melintasi ketiga panel
+// Running text melintasi layar 96 kolom
 void tampilScroll(const char *t, uint16_t speed = 35) {
   strncpy(matrixBuf, t, sizeof(matrixBuf) - 1);
   matrixBuf[sizeof(matrixBuf) - 1] = 0;

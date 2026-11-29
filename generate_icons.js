@@ -238,3 +238,4 @@ fs.writeFileSync(path.join(__dirname, 'favicon.png'), iconFavicon);
 console.log('Generated favicon.png');
 
 console.log('All icons generated successfully!');
+
