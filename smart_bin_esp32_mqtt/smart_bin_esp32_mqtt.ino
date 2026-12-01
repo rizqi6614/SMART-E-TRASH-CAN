@@ -85,7 +85,8 @@ unsigned long tMulaiPutar = 0;
 // Forward declarations
 void publishTelemetry();
 void gerakServo(int i, int pos);
-void kirimMqtt(const char *subtopic, const char *payload, bool retain = true);
+void kirimMqtt(const char *subtopic, const char *payload, bool retain);
+void kirimMqtt(const char *subtopic, const char *payload);
 void simpanPengaturanMatrix();
 void muatPengaturanMatrix();
 
@@ -293,8 +294,6 @@ void updateServo() {
 }
 
 // ================= SUARA =================
-void kirimMqtt(const char *subtopic, const char *payload, bool retain = true);
-
 void putarSuara(int track) {
   if (track == 1) statusDfplayer = "Track 1: Terima Kasih";
   else if (track == 2) statusDfplayer = "Track 2: Maaf Penuh";
@@ -428,7 +427,7 @@ void handleSerial() {
 }
 
 // Running text melintasi layar 96 kolom
-void tampilScroll(const char *t, uint16_t speed = 35) {
+void tampilScroll(const char *t, uint16_t speed) {
   strncpy(matrixBuf, t, sizeof(matrixBuf) - 1);
   matrixBuf[sizeof(matrixBuf) - 1] = 0;
 
@@ -440,6 +439,10 @@ void tampilScroll(const char *t, uint16_t speed = 35) {
 
   // Kirim update teks matrix ke Dashboard
   kirimMqtt("matrix_text", matrixBuf);
+}
+
+void tampilScroll(const char *t) {
+  tampilScroll(t, 35);
 }
 
 void pesanSementara(const char *t, unsigned long durasi) {
@@ -490,6 +493,10 @@ void kirimMqtt(const char *subtopic, const char *payload, bool retain) {
   char topikLengkap[96];
   snprintf(topikLengkap, sizeof(topikLengkap), "smartbin/%s/%s", DEVICE_ID, subtopic);
   mqttClient.publish(topikLengkap, payload, retain);
+}
+
+void kirimMqtt(const char *subtopic, const char *payload) {
+  kirimMqtt(subtopic, payload, true);
 }
 
 void publishTelemetry() {
