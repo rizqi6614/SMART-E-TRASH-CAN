@@ -146,7 +146,7 @@
             <i class="fa-solid fa-volume-high"></i>
           </div>
           <div class="kpi-info">
-            <span class="kpi-label">DFPlayer Audio MP3</span>
+            <span class="kpi-label">DFPlayer Audio MP3 <span class="kpi-pin-tag">RX16 • TX17</span></span>
             <h3 class="kpi-value" id="val-dfplayer">Standby</h3>
           </div>
         </div>
@@ -170,7 +170,7 @@
             <h2>Real-time Status 3 Tong Sampah</h2>
           </div>
           <div class="section-tag">
-            <span>Sistem 6 Ultrasonik & 3 Servo Engine</span>
+            <span>Sistem 5 Ultrasonik (2 Luar + 3 Dalam) & 3 Servo</span>
           </div>
         </div>
 
@@ -206,14 +206,14 @@
 
             <div class="bin-sensors-row">
               <div class="sensor-box">
-                <span class="sensor-title">SENSOR DALAM (ISI)</span>
+                <span class="sensor-title">SENSOR DALAM (T13 / E36)</span>
                 <div class="sensor-value">
                   <i class="fa-solid fa-ruler-vertical"></i>
-                  <span id="dist-tong1">13 cm</span>
+                  <span id="dist-tong1">52 cm</span>
                 </div>
               </div>
               <div class="sensor-box">
-                <span class="sensor-title">LUAR (ORANG) & SERVO</span>
+                <span class="sensor-title">LUAR (T2/E34) & SERVO (21)</span>
                 <div class="sensor-value">
                   <i class="fa-solid fa-person-walking"></i>
                   <span id="orang-tong1">18 cm</span>
@@ -253,14 +253,14 @@
 
             <div class="bin-sensors-row">
               <div class="sensor-box">
-                <span class="sensor-title">SENSOR DALAM (ISI)</span>
+                <span class="sensor-title">SENSOR DALAM (T14 / E39)</span>
                 <div class="sensor-value">
                   <i class="fa-solid fa-ruler-vertical"></i>
-                  <span id="dist-tong2">11 cm</span>
+                  <span id="dist-tong2">45 cm</span>
                 </div>
               </div>
               <div class="sensor-box">
-                <span class="sensor-title">LUAR (ORANG) & SERVO</span>
+                <span class="sensor-title">LUAR (T4/E35) & SERVO (22)</span>
                 <div class="sensor-value">
                   <i class="fa-solid fa-person-walking"></i>
                   <span id="orang-tong2">22 cm</span>
@@ -300,14 +300,14 @@
 
             <div class="bin-sensors-row">
               <div class="sensor-box">
-                <span class="sensor-title">SENSOR DALAM (ISI)</span>
+                <span class="sensor-title">SENSOR DALAM (T15 / E19)</span>
                 <div class="sensor-value">
                   <i class="fa-solid fa-ruler-vertical"></i>
-                  <span id="dist-tong3">6 cm</span>
+                  <span id="dist-tong3">24 cm</span>
                 </div>
               </div>
               <div class="sensor-box">
-                <span class="sensor-title">LUAR (ORANG) & SERVO</span>
+                <span class="sensor-title">LUAR (BERSAMA) & SERVO (25)</span>
                 <div class="sensor-value">
                   <i class="fa-solid fa-person-walking"></i>
                   <span id="orang-tong3">8 cm</span>
@@ -344,19 +344,20 @@
         <!-- RIGHT: LED MATRIX & ACTIVITY LOGS -->
         <div class="side-widgets-column">
 
-          <!-- MD_PAROLA LED MATRIX WIDGET -->
+          <!-- MAX7219 LED MATRIX WIDGET (3 PANEL 96 KOLOM, 1 CS PIN 23) -->
           <div class="widget-card led-matrix-card">
             <div class="card-header">
               <div class="card-title">
                 <i class="fa-solid fa-tv text-accent"></i>
-                <h3>LED Matrix MD_Parola</h3>
+                <h3>LED Matrix MAX7219 (96 Kolom)</h3>
               </div>
+              <span class="matrix-pin-badge">CS 23 (Jumper) • DIN 32 • CLK 33</span>
             </div>
 
             <div class="led-matrix-display-container">
               <div class="led-matrix-bezel">
                 <div class="led-matrix-screen">
-                  <div class="led-text-scroll" id="led-matrix-text">♥ TERIMA KASIH</div>
+                  <div class="led-text-scroll" id="led-matrix-text">AYO BUANG SAMPAH</div>
                 </div>
               </div>
             </div>
@@ -399,6 +400,59 @@
 
       </section>
 
+      <!-- HARDWARE ESP32 PINOUT CONFIGURATION -->
+      <section class="section-container hardware-pinout-section" id="pinout-esp32">
+        <div class="section-header">
+          <div class="section-title">
+            <i class="fa-solid fa-microchip text-accent"></i>
+            <h2>Konfigurasi Pin Hardware ESP32</h2>
+          </div>
+          <div class="section-tag">
+            <span>Skema Wiring Aktif (V2)</span>
+          </div>
+        </div>
+
+        <div class="pinout-grid">
+          <div class="pinout-card">
+            <div class="pinout-header">
+              <i class="fa-solid fa-tv text-accent"></i>
+              <h4>MAX7219 (3 Panel • 96 Kolom)</h4>
+            </div>
+            <div class="pinout-list">
+              <div class="pin-row"><span>DIN (Panel 1 → DOUT seri)</span><code>GPIO 32</code></div>
+              <div class="pin-row"><span>CLK (Dijumper semua)</span><code>GPIO 33</code></div>
+              <div class="pin-row"><span>CS (Dijumper semua)</span><code class="pin-highlight">GPIO 23</code></div>
+              <div class="pin-row"><span>Urutan Running Text</span><code>Panel 1 → 2 → 3</code></div>
+            </div>
+          </div>
+
+          <div class="pinout-card">
+            <div class="pinout-header">
+              <i class="fa-solid fa-volume-high text-accent"></i>
+              <h4>DFPlayer Mini (UART2)</h4>
+            </div>
+            <div class="pinout-list">
+              <div class="pin-row"><span>RX2 ESP32 ← TX DFPlayer</span><code class="pin-highlight">GPIO 16</code></div>
+              <div class="pin-row"><span>TX2 ESP32 → RX (via 1kΩ)</span><code class="pin-highlight">GPIO 17</code></div>
+              <div class="pin-row"><span>Audio Tracks (SD FAT32)</span><code>0001 / 0002 / 0003</code></div>
+            </div>
+          </div>
+
+          <div class="pinout-card">
+            <div class="pinout-header">
+              <i class="fa-solid fa-wave-square text-accent"></i>
+              <h4>Ultrasonik & Servo Motor</h4>
+            </div>
+            <div class="pinout-list">
+              <div class="pin-row"><span>US Luar (2x Bersama)</span><code>T: 2, 4 | E: 34, 35</code></div>
+              <div class="pin-row"><span>US Dalam (T1 / T2 / T3)</span><code>T: 13,14,15 | E: 36,39,19</code></div>
+              <div class="pin-row"><span>Servo (Org / Anorg / B3)</span><code>GPIO 21, 22, 25</code></div>
+              <div class="pin-row"><span>Batas Sensor (Buka / Penuh)</span><code>≤ 35 cm / ≤ 38 cm</code></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
     </main>
   </div>
 
@@ -414,7 +468,7 @@
       </div>
 
       <div class="modal-body">
-        <p class="sim-intro">Simulasikan nilai 6 sensor ultrasonik & 3 servo ESP32 secara real-time:</p>
+        <p class="sim-intro">Simulasikan nilai 5 sensor ultrasonik (2 luar + 3 dalam) & 3 servo ESP32 secara real-time:</p>
 
         <div class="sim-control-group">
           <h4><i class="fa-solid fa-microchip"></i> Mode Koneksi Hardware</h4>
@@ -437,85 +491,86 @@
         </div>
 
         <div class="sim-control-group">
-          <h4><i class="fa-solid fa-dumpster"></i> Tong 1 (Organik) Sensors</h4>
+          <h4><i class="fa-solid fa-dumpster"></i> Tong 1 (Organik) • T13/E36 • Servo 21</h4>
           <div class="sim-row">
-            <label>Sensor Dalam (Isi): <span id="sim-dist1-val">13</span> cm</label>
-            <input type="range" id="sim-dist1" min="2" max="30" value="13">
+            <label>Sensor Dalam (Isi): <span id="sim-dist1-val">52</span> cm</label>
+            <input type="range" id="sim-dist1" min="2" max="65" value="52">
           </div>
           <div class="sim-row">
-            <label>Sensor Luar (Orang): <span id="sim-orang1-val">18</span> cm</label>
-            <input type="range" id="sim-orang1" min="2" max="50" value="18">
+            <label>Sensor Luar 1 (T2/E34): <span id="sim-orang1-val">18</span> cm</label>
+            <input type="range" id="sim-orang1" min="2" max="60" value="18">
           </div>
           <div class="sim-row">
-            <label>Servo State:</label>
+            <label>Servo State (GPIO 21):</label>
             <select id="sim-servo1" class="sim-select">
               <option value="Tertutup" selected>Tertutup (0°)</option>
-              <option value="Terbuka">Terbuka (140°)</option>
+              <option value="Terbuka">Terbuka (190°)</option>
             </select>
           </div>
         </div>
 
         <div class="sim-control-group">
-          <h4><i class="fa-solid fa-bottle-water"></i> Tong 2 (Anorganik) Sensors</h4>
+          <h4><i class="fa-solid fa-bottle-water"></i> Tong 2 (Anorganik) • T14/E39 • Servo 22</h4>
           <div class="sim-row">
-            <label>Sensor Dalam (Isi): <span id="sim-dist2-val">11</span> cm</label>
-            <input type="range" id="sim-dist2" min="2" max="30" value="11">
+            <label>Sensor Dalam (Isi): <span id="sim-dist2-val">45</span> cm</label>
+            <input type="range" id="sim-dist2" min="2" max="65" value="45">
           </div>
           <div class="sim-row">
-            <label>Sensor Luar (Orang): <span id="sim-orang2-val">22</span> cm</label>
-            <input type="range" id="sim-orang2" min="2" max="50" value="22">
+            <label>Sensor Luar 2 (T4/E35): <span id="sim-orang2-val">22</span> cm</label>
+            <input type="range" id="sim-orang2" min="2" max="60" value="22">
           </div>
           <div class="sim-row">
-            <label>Servo State:</label>
+            <label>Servo State (GPIO 22):</label>
             <select id="sim-servo2" class="sim-select">
               <option value="Tertutup" selected>Tertutup (0°)</option>
-              <option value="Terbuka">Terbuka (140°)</option>
+              <option value="Terbuka">Terbuka (190°)</option>
             </select>
           </div>
         </div>
 
         <div class="sim-control-group">
-          <h4><i class="fa-solid fa-triangle-exclamation"></i> Tong 3 (B3) Sensors</h4>
+          <h4><i class="fa-solid fa-triangle-exclamation"></i> Tong 3 (B3) • T15/E19 • Servo 25</h4>
           <div class="sim-row">
-            <label>Sensor Dalam (Isi): <span id="sim-dist3-val">6</span> cm</label>
-            <input type="range" id="sim-dist3" min="2" max="30" value="6">
+            <label>Sensor Dalam (Isi): <span id="sim-dist3-val">24</span> cm</label>
+            <input type="range" id="sim-dist3" min="2" max="65" value="24">
           </div>
           <div class="sim-row">
-            <label>Sensor Luar (Orang): <span id="sim-orang3-val">8</span> cm</label>
-            <input type="range" id="sim-orang3" min="2" max="50" value="8">
+            <label>Sensor Luar (Terdekat): <span id="sim-orang3-val">8</span> cm</label>
+            <input type="range" id="sim-orang3" min="2" max="60" value="8">
           </div>
           <div class="sim-row">
-            <label>Servo State:</label>
+            <label>Servo State (GPIO 25):</label>
             <select id="sim-servo3" class="sim-select">
               <option value="Tertutup" selected>Tertutup (0°)</option>
-              <option value="Terbuka">Terbuka (140°)</option>
+              <option value="Terbuka">Terbuka (190°)</option>
             </select>
           </div>
         </div>
 
         <div class="sim-control-group">
-          <h4><i class="fa-solid fa-tv"></i> MD_Parola Matrix Text</h4>
+          <h4><i class="fa-solid fa-tv"></i> LED Matrix MAX7219 (CS: 23, DIN: 32, CLK: 33)</h4>
           <div class="sim-row">
             <label>Teks Tampilan LED:</label>
             <select id="sim-preset-matrix" class="sim-select">
-              <option value="Ayo Buang Sampah">Ayo Buang Sampah</option>
-              <option value="TERBUKA">TERBUKA</option>
+              <option value="AYO BUANG SAMPAH">AYO BUANG SAMPAH</option>
               <option value="TERIMA KASIH">TERIMA KASIH</option>
-              <option value="MAAF PENUH">MAAF PENUH</option>
+              <option value="MAAF TONG PENUH">MAAF TONG PENUH</option>
+              <option value="MAAF SEMUA TONG PENUH">MAAF SEMUA TONG PENUH</option>
               <option value="custom">Custom Text...</option>
             </select>
-            <input type="text" id="sim-led-text" class="sim-input" value="Ayo Buang Sampah" style="margin-top:6px;">
+            <input type="text" id="sim-led-text" class="sim-input" value="AYO BUANG SAMPAH" style="margin-top:6px;">
           </div>
         </div>
 
         <div class="sim-control-group">
-          <h4><i class="fa-solid fa-volume-high"></i> DFPlayer Audio MP3</h4>
+          <h4><i class="fa-solid fa-volume-high"></i> DFPlayer Audio MP3 (RX2: 16, TX2: 17)</h4>
           <div class="sim-row">
             <label>Suara Audio MP3:</label>
             <select id="sim-dfplayer" class="sim-select">
               <option value="Standby">Standby</option>
               <option value="Track 1: Terima Kasih">Track 1: Terima Kasih</option>
               <option value="Track 2: Maaf Penuh">Track 2: Maaf Penuh</option>
+              <option value="Track 3: Selamat Datang">Track 3: Selamat Datang</option>
             </select>
           </div>
         </div>

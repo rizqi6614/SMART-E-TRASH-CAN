@@ -1232,3 +1232,122 @@ body {
     transform: translateY(0);
   }
 }
+
+/* =========================================================
+   HARDWARE PINOUT BADGES & SECTION (ESP32 V2)
+   ========================================================= */
+.kpi-pin-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  font-size: 0.6rem;
+  font-weight: 700;
+  border-radius: 6px;
+  background: rgba(0, 230, 118, 0.12);
+  border: 1px solid rgba(0, 230, 118, 0.3);
+  color: var(--color-accent);
+  vertical-align: middle;
+}
+
+.matrix-pin-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--color-accent);
+  background: rgba(0, 230, 118, 0.08);
+  border: 1px solid rgba(0, 230, 118, 0.25);
+  padding: 3px 9px;
+  border-radius: 12px;
+  letter-spacing: 0.3px;
+}
+
+.pinout-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 18px;
+}
+
+.pinout-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 16px 18px;
+  transition: border-color 0.25s ease, transform 0.25s ease;
+}
+
+.pinout-card:hover {
+  border-color: rgba(0, 230, 118, 0.45);
+  transform: translateY(-2px);
+}
+
+.pinout-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-color-subtle);
+}
+
+.pinout-header h4 {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.pinout-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pin-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+}
+
+.pin-row code {
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #d9f7e8;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-color);
+  padding: 2px 7px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.pin-row code.pin-highlight {
+  color: var(--color-accent);
+  background: rgba(0, 230, 118, 0.12);
+  border-color: rgba(0, 230, 118, 0.35);
+}
+
+@media (max-width: 1024px) {
+  .pinout-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+}
+
+@media (max-width: 768px) {
+  .matrix-pin-badge {
+    font-size: 0.62rem;
+  }
+
+  .pinout-card {
+    padding: 14px;
+  }
+
+  .pin-row {
+    font-size: 0.72rem;
+  }
+
+  .pin-row code {
+    font-size: 0.66rem;
+  }
+}

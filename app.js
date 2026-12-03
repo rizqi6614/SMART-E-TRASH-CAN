@@ -1,6 +1,7 @@
 /* =========================================================
    SMART BIN IoT WEB DASHBOARD JAVASCRIPT
-   SUPPORTING 3 BINS, 6 ULTRASONIC SENSORS, 3 SERVOS & MQTT
+   3 TONG, 5 ULTRASONIK (2 LUAR + 3 DALAM), 3 SERVO,
+   MAX7219 96-KOLOM (CS 23, DIN 32, CLK 33), DFPLAYER (16/17)
    ========================================================= */
 
 // Global Dashboard State
@@ -13,16 +14,16 @@ const state = {
   lastSyncTime: new Date(),
   
   // Bin 1 (Organik): isi (cm), orang (cm), servo ("Tertutup"/"Terbuka"), status ("NORMAL"/"PENUH")
-  tong1: { distance: 13, orang: 18, percent: 35, servo: 'Tertutup', status: 'NORMAL' },
+  tong1: { distance: 52, orang: 18, percent: 39, servo: 'Tertutup', status: 'NORMAL' },
 
   // Bin 2 (Anorganik)
-  tong2: { distance: 11, orang: 22, percent: 60, servo: 'Tertutup', status: 'NORMAL' },
+  tong2: { distance: 45, orang: 22, percent: 60, servo: 'Tertutup', status: 'NORMAL' },
 
   // Bin 3 (B3)
-  tong3: { distance: 6, orang: 8, percent: 92, servo: 'Tertutup', status: 'PENUH' },
+  tong3: { distance: 24, orang: 8, percent: 91, servo: 'Tertutup', status: 'PENUH' },
 
   // LED Matrix Text
-  ledText: 'Ayo Buang Sampah'
+  ledText: 'AYO BUANG SAMPAH'
 };
 
 // DOM Element References
@@ -71,13 +72,17 @@ const elements = {
   btnSimApply: document.getElementById('btn-sim-apply')
 };
 
-// Helper: Convert Distance (cm) to Fill % (Dinamis menyesuaikan tinggi tong)
+// Helper: Convert Distance (cm) to Fill % (Sinkron dengan BATAS_PENUH=38 cm & BATAS_KOSONG=40 cm di ESP32)
 function distToPercent(dist) {
-  const maxDist = dist > 25 ? 40 : 25; // cm (Empty)
-  const minDist = 10;                  // cm (Full)
-  if (dist >= maxDist) return 0;
-  if (dist <= minDist) return 100;
-  return Math.round(((maxDist - dist) / (maxDist - minDist)) * 100);
+  if (isNaN(dist) || dist >= 65) return 0; // Kosong atau sensor timeout (999)
+  if (dist > 40) return Math.round(((65 - dist) / 25) * 75);
+  if (dist > 38) return Math.round(75 + ((40 - dist) / 2) * 10);
+  return Math.min(100, Math.round(85 + ((38 - Math.max(dist, 5)) / 33) * 15));
+}
+
+function formatDistance(dist) {
+  if (isNaN(dist) || dist >= 999) return '> 200 cm';
+  return `${dist} cm`;
 }
 
 // Update UI Components (Debounced using requestAnimationFrame to prevent rendering lag)
@@ -123,8 +128,8 @@ function renderDashboardUI() {
   state.tong1.percent = distToPercent(state.tong1.distance);
   elements.fillTong1.style.height = `${state.tong1.percent}%`;
   elements.percentTong1.textContent = `${state.tong1.percent}%`;
-  elements.distTong1.textContent = `${state.tong1.distance} cm`;
-  elements.orangTong1.textContent = `${state.tong1.orang} cm`;
+  elements.distTong1.textContent = formatDistance(state.tong1.distance);
+  elements.orangTong1.textContent = formatDistance(state.tong1.orang);
   elements.servoTong1.textContent = state.tong1.servo;
   elements.servoTong1.className = (state.tong1.servo && state.tong1.servo.toLowerCase() === 'terbuka') ? 'servo-pill open' : 'servo-pill';
 
@@ -140,8 +145,8 @@ function renderDashboardUI() {
   state.tong2.percent = distToPercent(state.tong2.distance);
   elements.fillTong2.style.height = `${state.tong2.percent}%`;
   elements.percentTong2.textContent = `${state.tong2.percent}%`;
-  elements.distTong2.textContent = `${state.tong2.distance} cm`;
-  elements.orangTong2.textContent = `${state.tong2.orang} cm`;
+  elements.distTong2.textContent = formatDistance(state.tong2.distance);
+  elements.orangTong2.textContent = formatDistance(state.tong2.orang);
   elements.servoTong2.textContent = state.tong2.servo;
   elements.servoTong2.className = (state.tong2.servo && state.tong2.servo.toLowerCase() === 'terbuka') ? 'servo-pill open' : 'servo-pill';
 
@@ -157,8 +162,8 @@ function renderDashboardUI() {
   state.tong3.percent = distToPercent(state.tong3.distance);
   elements.fillTong3.style.height = `${state.tong3.percent}%`;
   elements.percentTong3.textContent = `${state.tong3.percent}%`;
-  elements.distTong3.textContent = `${state.tong3.distance} cm`;
-  elements.orangTong3.textContent = `${state.tong3.orang} cm`;
+  elements.distTong3.textContent = formatDistance(state.tong3.distance);
+  elements.orangTong3.textContent = formatDistance(state.tong3.orang);
   elements.servoTong3.textContent = state.tong3.servo;
   elements.servoTong3.className = (state.tong3.servo && state.tong3.servo.toLowerCase() === 'terbuka') ? 'servo-pill open' : 'servo-pill';
 
@@ -367,15 +372,16 @@ function setupMQTT() {
       state.lastSyncTime = new Date();
       const subTopic = parts.slice(2).join('/');
 
+      const numVal = parseFloat(payload);
       switch (subTopic) {
         case 'status':
           state.esp32Online = (payload === 'online');
           break;
         case 'tong1/isi':
-          state.tong1.distance = parseFloat(payload) || state.tong1.distance;
+          if (Number.isFinite(numVal)) state.tong1.distance = numVal;
           break;
         case 'tong1/orang':
-          state.tong1.orang = parseFloat(payload) || state.tong1.orang;
+          if (Number.isFinite(numVal)) state.tong1.orang = numVal;
           break;
         case 'tong1/servo':
           state.tong1.servo = payload;
@@ -387,10 +393,10 @@ function setupMQTT() {
           break;
 
         case 'tong2/isi':
-          state.tong2.distance = parseFloat(payload) || state.tong2.distance;
+          if (Number.isFinite(numVal)) state.tong2.distance = numVal;
           break;
         case 'tong2/orang':
-          state.tong2.orang = parseFloat(payload) || state.tong2.orang;
+          if (Number.isFinite(numVal)) state.tong2.orang = numVal;
           break;
         case 'tong2/servo':
           state.tong2.servo = payload;
@@ -402,10 +408,10 @@ function setupMQTT() {
           break;
 
         case 'tong3/isi':
-          state.tong3.distance = parseFloat(payload) || state.tong3.distance;
+          if (Number.isFinite(numVal)) state.tong3.distance = numVal;
           break;
         case 'tong3/orang':
-          state.tong3.orang = parseFloat(payload) || state.tong3.orang;
+          if (Number.isFinite(numVal)) state.tong3.orang = numVal;
           break;
         case 'tong3/servo':
           state.tong3.servo = payload;
@@ -426,7 +432,7 @@ function setupMQTT() {
           state.dfplayerState = payload;
           break;
         case 'rssi':
-          state.wifiRssi = parseInt(payload) || state.wifiRssi;
+          if (Number.isFinite(numVal)) state.wifiRssi = parseInt(payload, 10);
           break;
       }
 
@@ -531,7 +537,7 @@ function initSimulatorControls() {
   });
 
   simLedText.addEventListener('input', e => {
-    state.ledText = e.target.value || 'Ayo Buang Sampah';
+    state.ledText = e.target.value || 'AYO BUANG SAMPAH';
     updateDashboardUI();
   });
 
@@ -550,19 +556,19 @@ function initSimulatorControls() {
 
   elements.btnSimReset.addEventListener('click', () => {
     state.wifiRssi = -58;
-    state.tong1 = { distance: 13, orang: 18, percent: 35, servo: 'Tertutup', status: 'NORMAL' };
-    state.tong2 = { distance: 11, orang: 22, percent: 60, servo: 'Tertutup', status: 'NORMAL' };
-    state.tong3 = { distance: 6, orang: 8, percent: 92, servo: 'Tertutup', status: 'PENUH' };
-    state.ledText = 'Ayo Buang Sampah';
+    state.tong1 = { distance: 52, orang: 18, percent: 39, servo: 'Tertutup', status: 'NORMAL' };
+    state.tong2 = { distance: 45, orang: 22, percent: 60, servo: 'Tertutup', status: 'NORMAL' };
+    state.tong3 = { distance: 24, orang: 8, percent: 91, servo: 'Tertutup', status: 'PENUH' };
+    state.ledText = 'AYO BUANG SAMPAH';
     state.dfplayerState = 'Standby';
     state.esp32Online = true;
 
     simRssi.value = -58; simRssiVal.textContent = -58;
-    simDist1.value = 13; simDist1Val.textContent = 13; simOrang1.value = 18; simOrang1Val.textContent = 18; simServo1.value = 'Tertutup';
-    simDist2.value = 11; simDist2Val.textContent = 11; simOrang2.value = 22; simOrang2Val.textContent = 22; simServo2.value = 'Tertutup';
-    simDist3.value = 6; simDist3Val.textContent = 6; simOrang3.value = 8; simOrang3Val.textContent = 8; simServo3.value = 'Tertutup';
-    simPresetMatrix.value = 'Ayo Buang Sampah';
-    simLedText.value = 'Ayo Buang Sampah';
+    simDist1.value = 52; simDist1Val.textContent = 52; simOrang1.value = 18; simOrang1Val.textContent = 18; simServo1.value = 'Tertutup';
+    simDist2.value = 45; simDist2Val.textContent = 45; simOrang2.value = 22; simOrang2Val.textContent = 22; simServo2.value = 'Tertutup';
+    simDist3.value = 24; simDist3Val.textContent = 24; simOrang3.value = 8; simOrang3Val.textContent = 8; simServo3.value = 'Tertutup';
+    simPresetMatrix.value = 'AYO BUANG SAMPAH';
+    simLedText.value = 'AYO BUANG SAMPAH';
     simDfplayer.value = 'Standby';
 
     updateDashboardUI();
