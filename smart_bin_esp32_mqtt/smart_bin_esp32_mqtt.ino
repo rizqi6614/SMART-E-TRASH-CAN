@@ -1,17 +1,22 @@
 /*
  * =================================================================================
- * SMART BIN IOT - 3 TONG (ESP32) V2 WITH MQTT & WEB DASHBOARD INTEGRATION
+ * SMART BIN IOT - 3 TONG (ESP32) V2.1 WITH MQTT & WEB DASHBOARD INTEGRATION
  * 2 US luar (bersama) + 3 US dalam + 3 servo + DFPlayer + MAX7219 (96 kolom)
- * Terhubung ke Web Dashboard via MQTT shiftr.io (Non-Blocking / Offline
- * Resilient) Fitur: Kalibrasi Matrix tersimpan otomatis permanen ke NVS Flash
- * saat klik 'k' Gerakan Servo Cepat & Responsif (~0.25s)
+ * Terhubung ke Web Dashboard via MQTT shiftr.io (Dual-Core Non-Blocking)
+ *
+ * FITUR UTAMA:
+ * - Kalibrasi Matrix tersimpan otomatis permanen ke NVS Flash saat klik 'k'
+ * - Gerakan Servo Cepat & Responsif (~0.25s)
+ * - Servo Auto-Detach + Pin LOW saat posisi MENUTUP (bebas tegangan PWM / awet)
+ * - Wi-Fi & MQTT dipisah di Core 0 + Auto-Refresh Register MAX7219 berkala
+ *   sehingga Running Text LED Matrix tidak pernah berhenti walau idle lama
  * =================================================================================
  *
  * MAX7219 (3 panel 4-in-1 = 12 modul 8x8 = 96 kolom total, 1 PIN CS: GPIO 23):
- *   ESP32 GPIO32 -> DIN panel 1 (lalu DOUT panel 1 -> DIN panel 2, DOUT panel 2
- * -> DIN panel 3) ESP32 GPIO33 -> CLK semua panel (dijumper bersama) ESP32
- * GPIO23 -> CS semua panel (dijumper bersama) VCC & GND semua panel disambung
- * bersama
+ *   ESP32 GPIO32 -> DIN panel 1 (lalu DOUT panel 1 -> DIN panel 2, DOUT panel 2 -> DIN panel 3)
+ *   ESP32 GPIO33 -> CLK semua panel (dijumper bersama)
+ *   ESP32 GPIO23 -> CS semua panel (dijumper bersama)
+ *   VCC & GND semua panel disambung bersama
  *
  * DFPLAYER MINI (HardwareSerial UART2):
  *   ESP32 GPIO16 (RX2) <- TX DFPlayer Mini
@@ -23,8 +28,8 @@
  *
  * SENSOR & SERVO:
  *   Sensor Luar (Orang): Trig {2, 4}, Echo {34, 35} (via divider 1k/2k)
- *   Sensor Dalam (Isi) : Trig {13, 14, 15}, Echo {36, 39, 19} (via divider
- * 1k/2k) Servo              : GPIO {21, 22, 25} (Organik, Anorganik, B3)
+ *   Sensor Dalam (Isi) : Trig {13, 14, 15}, Echo {36, 39, 19} (via divider 1k/2k)
+ *   Servo              : GPIO {21, 22, 25} (Organik, Anorganik, B3)
  *
  * MQTT TOPICS (Broker: smartnose.cloud.shiftr.io / Port 1883):
  *   Prefix: smartbin/<DEVICE_ID>/...
@@ -61,7 +66,6 @@
 #include <WiFi.h>
 
 // ================= PENGATURAN WI-FI & MQTT =================
-// Silakan sesuaikan nama WiFi dan Password di bawah ini:
 const char *WIFI_SSID = "rizqi’s iPhone"; // Masukkan SSID Wi-Fi
 const char *WIFI_PASS = "rizqimaulana";   // Masukkan Password Wi-Fi
 
@@ -76,116 +80,45 @@ WiFiClient espClient;
 PubSubClient mqttClient(espClient);
 Preferences prefs;
 
+// Mutex sinkronisasi antar Core 0 (Jaringan/MQTT) dan Core 1 (Matrix/Sensor/Servo)
+portMUX_TYPE netMux = portMUX_INITIALIZER_UNLOCKED;
+
 unsigned long tCobaWiFi = 0;
 unsigned long tCobaMQTT = 0;
 unsigned long tKirimTelemetry = 0;
-const unsigned long INTERVAL_TELEMETRY =
-    1500; // Kirim telemetry berkala tiap 1.5 detik
-String statusDfplayer = "Standby";
+const unsigned long INTERVAL_TELEMETRY = 1500; // Kirim telemetry berkala tiap 1.5 detik
+volatile bool telemetrySegera = false;
+
+char statusDfplayer[40] = "Standby";
 unsigned long tMulaiPutar = 0;
 
-// Forward declarations
-void publishTelemetry();
-void gerakServo(int i, int pos);
-void kirimMqtt(const char *subtopic, const char *payload, bool retain);
-void kirimMqtt(const char *subtopic, const char *payload);
-void simpanPengaturanMatrix();
-void muatPengaturanMatrix();
-
-// ================= MATRIX (1 PIN CS: GPIO 23, SISANYA DIJUMPER)
-// =================
+// ================= MATRIX (1 PIN CS: GPIO 23, SISANYA DIJUMPER) =================
 #define JUMLAH_PANEL 3
 #define MATRIX_PER_PANEL 4                            // 1 panel = 4 matriks 8x8
 #define TOTAL_MODUL (JUMLAH_PANEL * MATRIX_PER_PANEL) // 12 modul (96 kolom)
 #define KOLOM_PANEL (MATRIX_PER_PANEL * 8)            // 32 kolom per panel
 #define LEBAR_LAYAR (TOTAL_MODUL * 8)                 // 96 kolom total
-#define DATA_PIN 32         // DIN ESP32 -> DIN panel 1
-#define CLK_PIN 33          // CLK ESP32 -> CLK semua panel (dijumper)
-#define CS_PIN 23           // CS ESP32 -> CS semua panel (dijumper)
-#define MATRIX_INTENSITY 3  // 0-15
-#define MATRIX_CHAR_SPACE 1 // jarak antar huruf (kolom)
+#define DATA_PIN 32                                   // DIN ESP32 -> DIN panel 1
+#define CLK_PIN 33                                    // CLK ESP32 -> CLK semua panel (dijumper)
+#define CS_PIN 23                                     // CS ESP32 -> CS semua panel (dijumper)
+#define MATRIX_INTENSITY 3                            // 0-15
+#define MATRIX_CHAR_SPACE 1                           // jarak antar huruf (kolom)
 
 MD_MAX72XX *mx = nullptr;
 
 // ===== KALIBRASI MATRIX (Tersimpan otomatis permanen ke NVS Flash) =====
 const uint8_t MATRIX_CFG_VER = 2; // Versi konfigurasi (otomatis reset setting lama saat update)
-bool modeKalibrasi =
-    false; // default false jika sudah tersimpan; kirim 'k' utk kalibrasi
-bool balikBaris = false; // true jika huruf terbalik atas-bawah
+bool modeKalibrasi = false;       // default false; kirim 'k' utk kalibrasi
+bool balikBaris = false;          // true jika huruf terbalik atas-bawah
 bool BALIK_KOLOM_PANEL[JUMLAH_PANEL] = {true, true, true};
 // Urutan layar KIRI -> TENGAH -> KANAN ke indeks panel fisik (0=Panel 1 DIN ESP32, 1=Panel 2, 2=Panel 3)
 // Dengan {2, 1, 0}, running text masuk dari KANAN (Panel 1) -> lanjut ke Panel 2 -> berakhir di Panel 3
 uint8_t urutanPanel[JUMLAH_PANEL] = {2, 1, 0};
 uint8_t hwIdx = 0;
 const MD_MAX72XX::moduleType_t HW_LIST[4] = {
-    MD_MAX72XX::FC16_HW, MD_MAX72XX::GENERIC_HW, MD_MAX72XX::PAROLA_HW,
-    MD_MAX72XX::ICSTATION_HW};
+    MD_MAX72XX::FC16_HW, MD_MAX72XX::GENERIC_HW,
+    MD_MAX72XX::PAROLA_HW, MD_MAX72XX::ICSTATION_HW};
 const char *HW_NAMA[4] = {"FC16_HW", "GENERIC_HW", "PAROLA_HW", "ICSTATION_HW"};
-
-// Simpan konfigurasi kalibrasi matriks ke Flash ESP32 agar tidak berubah
-// setelah restart
-void simpanPengaturanMatrix() {
-  prefs.begin("mat_cfg", false);
-  prefs.putUChar("ver", MATRIX_CFG_VER);
-  prefs.putBool("cal", modeKalibrasi);
-  prefs.putBool("row", balikBaris);
-  prefs.putBool("c0", BALIK_KOLOM_PANEL[0]);
-  prefs.putBool("c1", BALIK_KOLOM_PANEL[1]);
-  prefs.putBool("c2", BALIK_KOLOM_PANEL[2]);
-  prefs.putUChar("p0", urutanPanel[0]);
-  prefs.putUChar("p1", urutanPanel[1]);
-  prefs.putUChar("p2", urutanPanel[2]);
-  prefs.putUChar("hw", hwIdx);
-  prefs.putBool("saved", true);
-  prefs.end();
-  Serial.println("[NVS] Pengaturan matrix berhasil disimpan permanen ke memori "
-                 "Flash ESP32!");
-}
-
-// Muat konfigurasi kalibrasi matriks dari Flash ESP32
-void muatPengaturanMatrix() {
-  prefs.begin("mat_cfg", true);
-  if (prefs.getBool("saved", false) &&
-      prefs.getUChar("ver", 0) == MATRIX_CFG_VER) {
-    modeKalibrasi = prefs.getBool("cal", false);
-    balikBaris = prefs.getBool("row", false);
-    BALIK_KOLOM_PANEL[0] = prefs.getBool("c0", true);
-    BALIK_KOLOM_PANEL[1] = prefs.getBool("c1", true);
-    BALIK_KOLOM_PANEL[2] = prefs.getBool("c2", true);
-    urutanPanel[0] = prefs.getUChar("p0", 2);
-    urutanPanel[1] = prefs.getUChar("p1", 1);
-    urutanPanel[2] = prefs.getUChar("p2", 0);
-    hwIdx = prefs.getUChar("hw", 0);
-    if (hwIdx >= 4)
-      hwIdx = 0;
-    Serial.println("[NVS] Pengaturan matrix berhasil dimuat dari Flash!");
-  } else {
-    Serial.println(
-        "[NVS] Memakai urutan standar daisy-chain (Panel 1 -> Panel 2 -> Panel 3).");
-  }
-  prefs.end();
-}
-
-uint8_t balikBit(uint8_t b) {
-  b = (b & 0xF0) >> 4 | (b & 0x0F) << 4;
-  b = (b & 0xCC) >> 2 | (b & 0x33) << 2;
-  b = (b & 0xAA) >> 1 | (b & 0x55) << 1;
-  return b;
-}
-
-// Tulis 1 kolom global (0..95) ke panel & kolom fisik yang benar
-void tulisKolom(uint16_t x, uint8_t val) {
-  if (!mx)
-    return;
-  uint8_t posisi = x / KOLOM_PANEL;
-  uint8_t lokal = x % KOLOM_PANEL;
-  uint8_t c = BALIK_KOLOM_PANEL[posisi] ? (KOLOM_PANEL - 1 - lokal) : lokal;
-  uint8_t targetPanel = urutanPanel[posisi];
-  uint16_t globalCol = (targetPanel * KOLOM_PANEL) + c;
-  if (balikBaris)
-    val = balikBit(val);
-  mx->setColumn(globalCol, val);
-}
 
 // ================= PIN =================
 #define JUMLAH_TONG 3
@@ -197,6 +130,9 @@ const int PIN_TRIG_DALAM[JUMLAH_TONG] = {13, 14, 15};
 const int PIN_ECHO_DALAM[JUMLAH_TONG] = {36, 39, 19}; // via divider 1k/2k
 const int PIN_SERVO[JUMLAH_TONG] = {21, 22, 25};
 const char *NAMA_TONG[JUMLAH_TONG] = {"ORGANIK", "ANORGANIK", "B3"};
+
+// Antrean perintah servo dari MQTT (Core 0 -> Core 1): -1 = kosong, 0 = TUTUP, 1 = BUKA
+volatile int8_t cmdServoMqtt[JUMLAH_TONG] = {-1, -1, -1};
 
 // ================= DFPLAYER (GPIO 16 & 17) =================
 #define PIN_MP3_RX 16 // RX ESP32 (RX2) <- TX DFPlayer Mini
@@ -220,11 +156,12 @@ const unsigned long MIN_BUKA = 3500;           // ms minimal terbuka
 const unsigned long MAX_BUKA = 20000;          // ms paksa tutup (pengaman)
 const unsigned long JEDA_SETELAH_TUTUP = 4500; // ms sebelum cek isi / buka lagi
 const unsigned long COOLDOWN_PENUH = 8000;     // ms antar suara "penuh"
-const unsigned long INTERVAL_SENSOR = 30; // ms antar pembacaan (1 sensor/tick)
+const unsigned long INTERVAL_SENSOR = 30;      // ms antar pembacaan (1 sensor/tick)
 
-const int VOLUME_MP3 = 30;              // 0-30
-const bool SUARA_SELAMAT_DATANG = true; // track 0003
-const bool SERVO_DETACH = false;        // true = lepas servo setelah gerak
+const int VOLUME_MP3 = 30;                  // 0-30
+const bool SUARA_SELAMAT_DATANG = true;     // track 0003
+const bool SERVO_DETACH_SAAT_TUTUP = true;  // true = matikan sinyal PWM saat posisi menutup agar servo awet
+const unsigned long SERVO_SETTLE_MS = 600;  // jeda setelah sampai 0° sebelum sinyal diputus
 
 // ================= STATE =================
 bool terbuka = false;
@@ -252,10 +189,83 @@ uint16_t jumlahKolom = 0;
 uint16_t offsetGeser = 0;
 uint16_t kecepatanGeser = 45; // ms per geser (besar = lambat)
 unsigned long tGeser = 0;
+unsigned long tRefreshMatrix = 0;
+const unsigned long INTERVAL_REFRESH_MATRIX = 15000; // Auto-refresh register MAX7219 tiap 15 detik
 
 // scheduler sensor
 unsigned long tSensor = 0;
 uint8_t tick = 0, idxLuar = 0, idxDalam = 0;
+
+// Forward declarations (tanpa default argument agar aman di Arduino IDE)
+void gerakServo(int i, int pos);
+void mintaKirimTelemetry();
+void kirimMqtt(const char *subtopic, const char *payload, bool retain);
+void kirimMqtt(const char *subtopic, const char *payload);
+void publishTelemetry();
+void simpanPengaturanMatrix();
+void muatPengaturanMatrix();
+void bangunIdle();
+
+// ================= NVS FLASH KALIBRASI MATRIX =================
+void simpanPengaturanMatrix() {
+  prefs.begin("mat_cfg", false);
+  prefs.putUChar("ver", MATRIX_CFG_VER);
+  prefs.putBool("cal", modeKalibrasi);
+  prefs.putBool("row", balikBaris);
+  prefs.putBool("c0", BALIK_KOLOM_PANEL[0]);
+  prefs.putBool("c1", BALIK_KOLOM_PANEL[1]);
+  prefs.putBool("c2", BALIK_KOLOM_PANEL[2]);
+  prefs.putUChar("p0", urutanPanel[0]);
+  prefs.putUChar("p1", urutanPanel[1]);
+  prefs.putUChar("p2", urutanPanel[2]);
+  prefs.putUChar("hw", hwIdx);
+  prefs.putBool("saved", true);
+  prefs.end();
+  Serial.println("[NVS] Pengaturan matrix berhasil disimpan permanen ke memori Flash ESP32!");
+}
+
+void muatPengaturanMatrix() {
+  prefs.begin("mat_cfg", true);
+  if (prefs.getBool("saved", false) &&
+      prefs.getUChar("ver", 0) == MATRIX_CFG_VER) {
+    modeKalibrasi = prefs.getBool("cal", false);
+    balikBaris = prefs.getBool("row", false);
+    BALIK_KOLOM_PANEL[0] = prefs.getBool("c0", true);
+    BALIK_KOLOM_PANEL[1] = prefs.getBool("c1", true);
+    BALIK_KOLOM_PANEL[2] = prefs.getBool("c2", true);
+    urutanPanel[0] = prefs.getUChar("p0", 2);
+    urutanPanel[1] = prefs.getUChar("p1", 1);
+    urutanPanel[2] = prefs.getUChar("p2", 0);
+    hwIdx = prefs.getUChar("hw", 0);
+    if (hwIdx >= 4)
+      hwIdx = 0;
+    Serial.println("[NVS] Pengaturan matrix berhasil dimuat dari Flash!");
+  } else {
+    Serial.println("[NVS] Memakai urutan standar daisy-chain (Panel 1 -> Panel 2 -> Panel 3).");
+  }
+  prefs.end();
+}
+
+uint8_t balikBit(uint8_t b) {
+  b = (b & 0xF0) >> 4 | (b & 0x0F) << 4;
+  b = (b & 0xCC) >> 2 | (b & 0x33) << 2;
+  b = (b & 0xAA) >> 1 | (b & 0x55) << 1;
+  return b;
+}
+
+// Tulis 1 kolom global (0..95) ke panel & kolom fisik yang benar
+void tulisKolom(uint16_t x, uint8_t val) {
+  if (!mx)
+    return;
+  uint8_t posisi = x / KOLOM_PANEL;
+  uint8_t lokal = x % KOLOM_PANEL;
+  uint8_t c = BALIK_KOLOM_PANEL[posisi] ? (KOLOM_PANEL - 1 - lokal) : lokal;
+  uint8_t targetPanel = urutanPanel[posisi];
+  uint16_t globalCol = (targetPanel * KOLOM_PANEL) + c;
+  if (balikBaris)
+    val = balikBit(val);
+  mx->setColumn(globalCol, val);
+}
 
 // ================= SENSOR =================
 int bacaUltrasonik(int trig, int echo) {
@@ -270,23 +280,43 @@ int bacaUltrasonik(int trig, int echo) {
   return (int)(dur * 0.0343 / 2.0);
 }
 
-// ================= SERVO (SMOOTH & CEPAT ~0.25 DETIK) =================
-// SERVO_STEP = 6 derajat tiap 8 ms -> Buka/tutup penuh 190 derajat hanya ~0.25
-// detik
-const int SERVO_STEP = 6; // derajat per langkah (lebih besar = lebih cepat)
-const unsigned long SERVO_INTERVAL =
-    8; // ms per langkah (lebih kecil = lebih cepat)
+// ================= SERVO (CEPAT ~0.25s + AUTO-MATIKAN SINYAL SAAT TUTUP) =================
+const int SERVO_STEP = 6;               // derajat per langkah (lebih besar = lebih cepat)
+const unsigned long SERVO_INTERVAL = 8; // ms per langkah (lebih kecil = lebih cepat)
 
 int servoPosSekarang[JUMLAH_TONG] = {POSISI_TUTUP, POSISI_TUTUP, POSISI_TUTUP};
 int servoPosTarget[JUMLAH_TONG] = {POSISI_TUTUP, POSISI_TUTUP, POSISI_TUTUP};
 unsigned long servoLangkahAt[JUMLAH_TONG] = {0, 0, 0};
 
+void matikanSinyalServo(int i) {
+  if (myservo[i].attached()) {
+    myservo[i].detach();
+  }
+  pinMode(PIN_SERVO[i], OUTPUT);
+  digitalWrite(PIN_SERVO[i], LOW); // Pastikan pin sinyal 0V (tanpa pulsa/arus penahan)
+  servoAktif[i] = false;
+}
+
 void gerakServo(int i, int pos) {
+  // Jika sudah di posisi tutup dan sinyal sudah mati, jangan bangunkan servo lagi
+  if (pos == POSISI_TUTUP && servoPosSekarang[i] == POSISI_TUTUP && !myservo[i].attached()) {
+    portENTER_CRITICAL(&netMux);
+    servoPosTarget[i] = POSISI_TUTUP;
+    portEXIT_CRITICAL(&netMux);
+    return;
+  }
+
   if (!myservo[i].attached()) {
+    myservo[i].setPeriodHertz(50);
+    myservo[i].write(servoPosSekarang[i]); // Set posisi awal dulu agar tidak menyentak ke 90°
     myservo[i].attach(PIN_SERVO[i], 500, 2400);
     myservo[i].write(servoPosSekarang[i]);
   }
+
+  portENTER_CRITICAL(&netMux);
   servoPosTarget[i] = pos;
+  portEXIT_CRITICAL(&netMux);
+
   servoAktif[i] = true;
   servoGerakAt[i] = millis();
 }
@@ -294,34 +324,52 @@ void gerakServo(int i, int pos) {
 void updateServo() {
   unsigned long now = millis();
   for (int i = 0; i < JUMLAH_TONG; i++) {
-    if (servoPosSekarang[i] != servoPosTarget[i]) {
+    int target = servoPosTarget[i];
+    if (servoPosSekarang[i] != target) {
       if (now - servoLangkahAt[i] >= SERVO_INTERVAL) {
         servoLangkahAt[i] = now;
-        int selisih = servoPosTarget[i] - servoPosSekarang[i];
+        int selisih = target - servoPosSekarang[i];
         if (abs(selisih) <= SERVO_STEP)
-          servoPosSekarang[i] = servoPosTarget[i];
+          servoPosSekarang[i] = target;
         else
           servoPosSekarang[i] += (selisih > 0) ? SERVO_STEP : -SERVO_STEP;
+
+        if (!myservo[i].attached()) {
+          myservo[i].setPeriodHertz(50);
+          myservo[i].attach(PIN_SERVO[i], 500, 2400);
+        }
         myservo[i].write(servoPosSekarang[i]);
         servoGerakAt[i] = now;
       }
-    } else if (SERVO_DETACH && servoAktif[i] && now - servoGerakAt[i] > 1000) {
-      myservo[i].detach();
-      servoAktif[i] = false;
+    } else if (SERVO_DETACH_SAAT_TUTUP &&
+               target == POSISI_TUTUP &&
+               servoAktif[i] &&
+               (now - servoGerakAt[i] >= SERVO_SETTLE_MS)) {
+      // Begitu servo sudah benar-benar menutup rapat, putus sinyal PWM agar servo dingin & awet
+      matikanSinyalServo(i);
+      Serial.printf("[SERVO] Tong %s tertutup -> sinyal PWM dimatikan (idle aman)\n", NAMA_TONG[i]);
     }
   }
 }
 
 // ================= SUARA =================
+void setStatusDfplayer(const char *teks) {
+  portENTER_CRITICAL(&netMux);
+  strncpy(statusDfplayer, teks, sizeof(statusDfplayer) - 1);
+  statusDfplayer[sizeof(statusDfplayer) - 1] = '\0';
+  portEXIT_CRITICAL(&netMux);
+  mintaKirimTelemetry();
+}
+
 void putarSuara(int track) {
   if (track == 1)
-    statusDfplayer = "Track 1: Terima Kasih";
+    setStatusDfplayer("Track 1: Terima Kasih");
   else if (track == 2)
-    statusDfplayer = "Track 2: Maaf Penuh";
+    setStatusDfplayer("Track 2: Maaf Penuh");
   else if (track == 3)
-    statusDfplayer = "Track 3: Selamat Datang";
+    setStatusDfplayer("Track 3: Selamat Datang");
+
   tMulaiPutar = millis();
-  kirimMqtt("dfplayer", statusDfplayer.c_str());
 
   if (!mp3Siap)
     return;
@@ -334,8 +382,7 @@ void inisialisasiDFPlayer() {
 
   Serial.println("Menghubungkan ke DFPlayer (Pin 16 RX, 17 TX)...");
   if (!player.begin(mp3Serial, /*isACK=*/true, /*doReset=*/true)) {
-    Serial.println("[WARN] DFPlayer gagal! Cek wiring, resistor 1k & SD card. "
-                   "Sistem lanjut tanpa suara.");
+    Serial.println("[WARN] DFPlayer gagal! Cek wiring, resistor 1k & SD card. Sistem lanjut tanpa suara.");
     mp3Siap = false;
     return;
   }
@@ -350,9 +397,8 @@ void inisialisasiDFPlayer() {
 
 void updateDFPlayer() {
   // Reset otomatis ke Standby jika audio selesai atau timeout 5 detik
-  if (statusDfplayer != "Standby" && millis() - tMulaiPutar > 5000) {
-    statusDfplayer = "Standby";
-    kirimMqtt("dfplayer", statusDfplayer.c_str());
+  if (strcmp(statusDfplayer, "Standby") != 0 && millis() - tMulaiPutar > 5000) {
+    setStatusDfplayer("Standby");
   }
 
   if (!mp3Siap)
@@ -363,13 +409,23 @@ void updateDFPlayer() {
     Serial.printf("[MP3] Event type=%d value=%d\n", type, value);
     // DFPlayer selesai memutar audio (type == 512 / DFPlayerPlayFinished)
     if (type == 512 || type == DFPlayerPlayFinished) {
-      statusDfplayer = "Standby";
-      kirimMqtt("dfplayer", statusDfplayer.c_str());
+      setStatusDfplayer("Standby");
     }
   }
 }
 
 // ================= MATRIX (1 PIN CS: GPIO 23, 12 MODUL 8x8) =================
+// Segarkan register kontrol MAX7219 secara halus tanpa clear/kedip
+// Mencegah chip MAX7219 masuk shutdown/hang karena noise/ripple saat idle lama
+void segarkanRegisterMatrix() {
+  if (!mx)
+    return;
+  mx->control(MD_MAX72XX::SHUTDOWN, MD_MAX72XX::OFF);
+  mx->control(MD_MAX72XX::TEST, MD_MAX72XX::OFF);
+  mx->control(MD_MAX72XX::SCANLIMIT, 7);
+  mx->control(MD_MAX72XX::INTENSITY, MATRIX_INTENSITY);
+}
+
 void inisialisasiMatrix() {
   if (mx) {
     delete mx;
@@ -377,8 +433,9 @@ void inisialisasiMatrix() {
   }
   mx = new MD_MAX72XX(HW_LIST[hwIdx], DATA_PIN, CLK_PIN, CS_PIN, TOTAL_MODUL);
   mx->begin();
-  mx->control(MD_MAX72XX::INTENSITY, MATRIX_INTENSITY);
+  segarkanRegisterMatrix();
   mx->clear();
+  tRefreshMatrix = millis();
 }
 
 // Ubah teks jadi deretan kolom, dengan ruang kosong di awal & akhir
@@ -404,8 +461,10 @@ void siapkanKolom(const char *t) {
 
 // Gambar satu frame ke panel 96 kolom
 void gambarFrame(uint16_t offset) {
-  if (!mx)
+  if (!mx || jumlahKolom < LEBAR_LAYAR)
     return;
+  if (offset > jumlahKolom - LEBAR_LAYAR)
+    offset = 0;
   mx->control(MD_MAX72XX::UPDATE, MD_MAX72XX::OFF);
   for (uint16_t x = 0; x < LEBAR_LAYAR; x++)
     tulisKolom(x, kolomBuf[offset + x]);
@@ -431,8 +490,7 @@ void kalibrasi() {
 }
 
 void cetakStatusMatrix() {
-  Serial.printf("[CFG] kalibrasi=%d balikBaris=%d BALIK_KOLOM_PANEL={%d,%d,%d} "
-                "urutanPanel={%d,%d,%d} HW=%s\n",
+  Serial.printf("[CFG] kalibrasi=%d balikBaris=%d BALIK_KOLOM_PANEL={%d,%d,%d} urutanPanel={%d,%d,%d} HW=%s\n",
                 modeKalibrasi, balikBaris, BALIK_KOLOM_PANEL[0],
                 BALIK_KOLOM_PANEL[1], BALIK_KOLOM_PANEL[2], urutanPanel[0],
                 urutanPanel[1], urutanPanel[2], HW_NAMA[hwIdx]);
@@ -449,6 +507,8 @@ void handleSerial() {
     case 'k':
       modeKalibrasi = !modeKalibrasi;
       simpanPengaturanMatrix(); // Disimpan otomatis saat klik 'k'
+      if (!modeKalibrasi)
+        idleDirty = true;
       break;
     case '1':
       BALIK_KOLOM_PANEL[0] = !BALIK_KOLOM_PANEL[0];
@@ -495,6 +555,7 @@ void handleSerial() {
       hwIdx = 0;
       inisialisasiMatrix();
       simpanPengaturanMatrix();
+      idleDirty = true;
       Serial.println("[MATRIX] Reset ke pengaturan default (Panel 1 -> Panel 2 -> Panel 3)");
       break;
     case '?':
@@ -510,8 +571,10 @@ void handleSerial() {
 
 // Running text melintasi layar 96 kolom
 void tampilScroll(const char *t, uint16_t speed) {
+  portENTER_CRITICAL(&netMux);
   strncpy(matrixBuf, t, sizeof(matrixBuf) - 1);
   matrixBuf[sizeof(matrixBuf) - 1] = 0;
+  portEXIT_CRITICAL(&netMux);
 
   siapkanKolom(matrixBuf);
   offsetGeser = 0;
@@ -520,8 +583,8 @@ void tampilScroll(const char *t, uint16_t speed) {
   if (!modeKalibrasi)
     gambarFrame(0);
 
-  // Kirim update teks matrix ke Dashboard
-  kirimMqtt("matrix_text", matrixBuf);
+  // Minta Core 0 mengirim update teks matrix ke Dashboard
+  mintaKirimTelemetry();
 }
 
 void tampilScroll(const char *t) { tampilScroll(t, 35); }
@@ -533,28 +596,37 @@ void pesanSementara(const char *t, unsigned long durasi) {
 }
 
 void bangunIdle() {
-  String s = "";
+  char bufIdle[64];
+  bufIdle[0] = '\0';
+  size_t pos = 0;
+
   for (int i = 0; i < JUMLAH_TONG; i++) {
     if (sudahPenuh[i]) {
-      if (s.length())
-        s += "  -  ";
-      s += "TONG ";
-      s += NAMA_TONG[i];
-      s += " PENUH";
+      if (pos > 0) {
+        pos += snprintf(bufIdle + pos, sizeof(bufIdle) - pos, "  -  ");
+      }
+      pos += snprintf(bufIdle + pos, sizeof(bufIdle) - pos, "TONG %s PENUH", NAMA_TONG[i]);
     }
   }
-  if (s.length() == 0)
-    s = "AYO BUANG SAMPAH";
-  tampilScroll(s.c_str(), 45);
+  if (pos == 0) {
+    snprintf(bufIdle, sizeof(bufIdle), "AYO BUANG SAMPAH");
+  }
+  tampilScroll(bufIdle, 45);
 }
 
 void updateMatrix() {
+  unsigned long now = millis();
+
+  // Auto-refresh register kontrol MAX7219 berkala (anti-blank / anti-freeze saat idle lama)
+  if (now - tRefreshMatrix >= INTERVAL_REFRESH_MATRIX) {
+    tRefreshMatrix = now;
+    segarkanRegisterMatrix();
+  }
+
   if (modeKalibrasi) {
     kalibrasi();
     return;
   }
-
-  unsigned long now = millis();
 
   if (msgAktif && (long)(now - msgSampai) >= 0) {
     msgAktif = false;
@@ -565,23 +637,34 @@ void updateMatrix() {
     idleDirty = false;
   }
 
+  // Pengaman jika buffer belum terisi
+  if (jumlahKolom <= LEBAR_LAYAR) {
+    bangunIdle();
+    return;
+  }
+
   if (now - tGeser < kecepatanGeser)
     return;
   tGeser = now;
 
   gambarFrame(offsetGeser);
   offsetGeser++;
-  if (offsetGeser > jumlahKolom - LEBAR_LAYAR)
-    offsetGeser = 0; // ulangi scroll
+  if (offsetGeser > jumlahKolom - LEBAR_LAYAR) {
+    offsetGeser = 0; // ulangi scroll terus menerus tanpa pernah berhenti
+    segarkanRegisterMatrix();
+  }
 }
 
-// ================= MQTT TELEMETRY HELPER =================
+// ================= MQTT & JARINGAN (CORE 0 - NON-BLOCKING) =================
+void mintaKirimTelemetry() {
+  telemetrySegera = true;
+}
+
 void kirimMqtt(const char *subtopic, const char *payload, bool retain) {
   if (!mqttClient.connected())
     return;
   char topikLengkap[96];
-  snprintf(topikLengkap, sizeof(topikLengkap), "smartbin/%s/%s", DEVICE_ID,
-           subtopic);
+  snprintf(topikLengkap, sizeof(topikLengkap), "smartbin/%s/%s", DEVICE_ID, subtopic);
   mqttClient.publish(topikLengkap, payload, retain);
 }
 
@@ -593,67 +676,110 @@ void publishTelemetry() {
   if (!mqttClient.connected())
     return;
 
+  // Ambil snapshot data dengan aman (tanpa blocking Core 1)
+  int snapDalam[JUMLAH_TONG];
+  int snapLuar[JUMLAH_LUAR];
+  int snapServo[JUMLAH_TONG];
+  bool snapPenuh[JUMLAH_TONG];
+  char snapMatrix[64];
+  char snapDfplayer[40];
+
+  portENTER_CRITICAL(&netMux);
+  for (int i = 0; i < JUMLAH_TONG; i++) {
+    snapDalam[i] = jarakDalam[i];
+    snapServo[i] = servoPosTarget[i];
+    snapPenuh[i] = sudahPenuh[i];
+  }
+  for (int k = 0; k < JUMLAH_LUAR; k++) {
+    snapLuar[k] = jarakLuar[k];
+  }
+  strncpy(snapMatrix, matrixBuf, sizeof(snapMatrix));
+  snapMatrix[sizeof(snapMatrix) - 1] = '\0';
+  strncpy(snapDfplayer, statusDfplayer, sizeof(snapDfplayer));
+  snapDfplayer[sizeof(snapDfplayer) - 1] = '\0';
+  portEXIT_CRITICAL(&netMux);
+
+  char numBuf[16];
+
   // 1. Status ESP32 & WiFi RSSI
   kirimMqtt("status", "online");
-  kirimMqtt("rssi", String(WiFi.RSSI()).c_str());
+  snprintf(numBuf, sizeof(numBuf), "%d", WiFi.RSSI());
+  kirimMqtt("rssi", numBuf);
 
   // 2. Tong 1 (Organik)
-  kirimMqtt("tong1/isi", String(jarakDalam[0]).c_str());
-  kirimMqtt("tong1/orang", String(jarakLuar[0]).c_str());
-  kirimMqtt("tong1/servo",
-            (servoPosTarget[0] == POSISI_BUKA) ? "TERBUKA" : "TERTUTUP");
-  kirimMqtt("tong1/status", sudahPenuh[0] ? "PENUH" : "NORMAL");
+  snprintf(numBuf, sizeof(numBuf), "%d", snapDalam[0]);
+  kirimMqtt("tong1/isi", numBuf);
+  snprintf(numBuf, sizeof(numBuf), "%d", snapLuar[0]);
+  kirimMqtt("tong1/orang", numBuf);
+  kirimMqtt("tong1/servo", (snapServo[0] == POSISI_BUKA) ? "TERBUKA" : "TERTUTUP");
+  kirimMqtt("tong1/status", snapPenuh[0] ? "PENUH" : "NORMAL");
 
   // 3. Tong 2 (Anorganik)
-  kirimMqtt("tong2/isi", String(jarakDalam[1]).c_str());
-  kirimMqtt("tong2/orang", String(jarakLuar[1]).c_str());
-  kirimMqtt("tong2/servo",
-            (servoPosTarget[1] == POSISI_BUKA) ? "TERBUKA" : "TERTUTUP");
-  kirimMqtt("tong2/status", sudahPenuh[1] ? "PENUH" : "NORMAL");
+  snprintf(numBuf, sizeof(numBuf), "%d", snapDalam[1]);
+  kirimMqtt("tong2/isi", numBuf);
+  snprintf(numBuf, sizeof(numBuf), "%d", snapLuar[1]);
+  kirimMqtt("tong2/orang", numBuf);
+  kirimMqtt("tong2/servo", (snapServo[1] == POSISI_BUKA) ? "TERBUKA" : "TERTUTUP");
+  kirimMqtt("tong2/status", snapPenuh[1] ? "PENUH" : "NORMAL");
 
   // 4. Tong 3 (B3)
-  kirimMqtt("tong3/isi", String(jarakDalam[2]).c_str());
-  int orangTerdekat = min(jarakLuar[0], jarakLuar[1]);
-  kirimMqtt("tong3/orang", String(orangTerdekat).c_str());
-  kirimMqtt("tong3/servo",
-            (servoPosTarget[2] == POSISI_BUKA) ? "TERBUKA" : "TERTUTUP");
-  kirimMqtt("tong3/status", sudahPenuh[2] ? "PENUH" : "NORMAL");
+  snprintf(numBuf, sizeof(numBuf), "%d", snapDalam[2]);
+  kirimMqtt("tong3/isi", numBuf);
+  int orangTerdekat = (snapLuar[0] < snapLuar[1]) ? snapLuar[0] : snapLuar[1];
+  snprintf(numBuf, sizeof(numBuf), "%d", orangTerdekat);
+  kirimMqtt("tong3/orang", numBuf);
+  kirimMqtt("tong3/servo", (snapServo[2] == POSISI_BUKA) ? "TERBUKA" : "TERTUTUP");
+  kirimMqtt("tong3/status", snapPenuh[2] ? "PENUH" : "NORMAL");
 
   // 5. Status Indikator Sistem & DFPlayer
-  bool adaYangPenuh = (sudahPenuh[0] || sudahPenuh[1] || sudahPenuh[2]);
+  bool adaYangPenuh = (snapPenuh[0] || snapPenuh[1] || snapPenuh[2]);
   kirimMqtt("led_system", adaYangPenuh ? "MERAH (Penuh)" : "HIJAU (Normal)");
-  kirimMqtt("matrix_text", matrixBuf);
-  kirimMqtt("dfplayer", statusDfplayer.c_str());
+  kirimMqtt("matrix_text", snapMatrix);
+  kirimMqtt("dfplayer", snapDfplayer);
 }
 
-// Callback perintah dari dashboard / MQTT
+// Callback perintah dari dashboard / MQTT (berjalan di Core 0, diteruskan ke Core 1)
 void mqttCallback(char *topic, byte *payload, unsigned int length) {
   char pesan[64];
-  unsigned int len =
-      (length < sizeof(pesan) - 1) ? length : (sizeof(pesan) - 1);
+  unsigned int len = (length < sizeof(pesan) - 1) ? length : (sizeof(pesan) - 1);
   memcpy(pesan, payload, len);
   pesan[len] = '\0';
 
   Serial.printf("[MQTT RX] %s -> %s\n", topic, pesan);
 
-  if (strstr(topic, "cmd/servo1")) {
-    if (strcmp(pesan, "BUKA") == 0)
-      gerakServo(0, POSISI_BUKA);
-    else
-      gerakServo(0, POSISI_TUTUP);
-    publishTelemetry();
-  } else if (strstr(topic, "cmd/servo2")) {
-    if (strcmp(pesan, "BUKA") == 0)
-      gerakServo(1, POSISI_BUKA);
-    else
-      gerakServo(1, POSISI_TUTUP);
-    publishTelemetry();
-  } else if (strstr(topic, "cmd/servo3")) {
-    if (strcmp(pesan, "BUKA") == 0)
-      gerakServo(2, POSISI_BUKA);
-    else
-      gerakServo(2, POSISI_TUTUP);
-    publishTelemetry();
+  int8_t aksi = (strcmp(pesan, "BUKA") == 0) ? 1 : 0;
+  portENTER_CRITICAL(&netMux);
+  if (strstr(topic, "cmd/servo1"))
+    cmdServoMqtt[0] = aksi;
+  else if (strstr(topic, "cmd/servo2"))
+    cmdServoMqtt[1] = aksi;
+  else if (strstr(topic, "cmd/servo3"))
+    cmdServoMqtt[2] = aksi;
+  portEXIT_CRITICAL(&netMux);
+}
+
+// Eksekusi perintah servo dari MQTT dengan aman di Core 1
+void prosesPerintahMqtt() {
+  int8_t lokalCmd[JUMLAH_TONG];
+  portENTER_CRITICAL(&netMux);
+  for (int i = 0; i < JUMLAH_TONG; i++) {
+    lokalCmd[i] = cmdServoMqtt[i];
+    cmdServoMqtt[i] = -1;
+  }
+  portEXIT_CRITICAL(&netMux);
+
+  bool adaPerintah = false;
+  for (int i = 0; i < JUMLAH_TONG; i++) {
+    if (lokalCmd[i] == 1) {
+      gerakServo(i, POSISI_BUKA);
+      adaPerintah = true;
+    } else if (lokalCmd[i] == 0) {
+      gerakServo(i, POSISI_TUTUP);
+      adaPerintah = true;
+    }
+  }
+  if (adaPerintah) {
+    mintaKirimTelemetry();
   }
 }
 
@@ -673,8 +799,7 @@ void hubungkanMQTT() {
   Serial.print("... ");
 
   // Last Will: jika putus tiba-tiba, broker otomatis publish offline
-  if (mqttClient.connect(clientId, MQTT_USER, MQTT_PASS, willTopic, 1, true,
-                         "offline")) {
+  if (mqttClient.connect(clientId, MQTT_USER, MQTT_PASS, willTopic, 1, true, "offline")) {
     Serial.println("[TERHUBUNG]");
     kirimMqtt("status", "online");
 
@@ -684,41 +809,47 @@ void hubungkanMQTT() {
     mqttClient.subscribe(subCmd);
     mqttClient.subscribe("smartbin/cmd/#");
 
-    // Langsung kirim telemetry pertama kali
     publishTelemetry();
   } else {
     Serial.printf("[GAGAL] rc=%d\n", mqttClient.state());
   }
 }
 
-void updateJaringan() {
-  unsigned long now = millis();
+// Task latar belakang di Core 0: Wi-Fi & MQTT tidak akan pernah membekukan LED Matrix di Core 1
+void taskJaringan(void *pvParameters) {
+  (void)pvParameters;
+  for (;;) {
+    unsigned long now = millis();
 
-  // 1. Kelola Wi-Fi (Non-blocking, tidak menunda fungsi offline)
-  if (WiFi.status() != WL_CONNECTED) {
-    if (now - tCobaWiFi >= 10000) { // Coba hubungkan tiap 10 detik
-      tCobaWiFi = now;
-      Serial.println("[WIFI] Menghubungkan ke Wi-Fi...");
-      WiFi.disconnect();
-      WiFi.begin(WIFI_SSID, WIFI_PASS);
+    // 1. Kelola Wi-Fi
+    if (WiFi.status() != WL_CONNECTED) {
+      if (now - tCobaWiFi >= 15000) { // Coba reconnect lembut tiap 15 detik
+        tCobaWiFi = now;
+        Serial.println("[WIFI] Menghubungkan ulang ke Wi-Fi...");
+        WiFi.reconnect();
+      }
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
     }
-    return;
-  }
 
-  // 2. Kelola MQTT
-  if (!mqttClient.connected()) {
-    if (now - tCobaMQTT >= 5000) { // Coba hubungkan tiap 5 detik
-      tCobaMQTT = now;
-      hubungkanMQTT();
-    }
-  } else {
-    mqttClient.loop();
+    // 2. Kelola MQTT
+    if (!mqttClient.connected()) {
+      if (now - tCobaMQTT >= 5000) { // Coba hubungkan tiap 5 detik
+        tCobaMQTT = now;
+        hubungkanMQTT();
+      }
+    } else {
+      mqttClient.loop();
 
-    // 3. Kirim Telemetry Berkala
-    if (now - tKirimTelemetry >= INTERVAL_TELEMETRY) {
-      tKirimTelemetry = now;
-      publishTelemetry();
+      // 3. Kirim Telemetry Berkala atau Segera saat ada event
+      if (telemetrySegera || (now - tKirimTelemetry >= INTERVAL_TELEMETRY)) {
+        telemetrySegera = false;
+        tKirimTelemetry = now;
+        publishTelemetry();
+      }
     }
+
+    vTaskDelay(pdMS_TO_TICKS(20)); // Beri napas ke IDLE Core 0 agar watchdog aman
   }
 }
 
@@ -767,18 +898,22 @@ void evaluasiDalam(int i) {
   }
 
   if (!sudahPenuh[i] && cntPenuh[i] >= 4) {
+    portENTER_CRITICAL(&netMux);
     sudahPenuh[i] = true;
+    portEXIT_CRITICAL(&netMux);
     idleDirty = true;
     Serial.printf("[ALERT] TONG %s PENUH\n", NAMA_TONG[i]);
     pesanSementara("MAAF TONG PENUH", 8000);
     putarSuara(2);
     waktuSuaraPenuh = millis();
-    publishTelemetry(); // Langsung kirim telemetry saat status berubah
+    mintaKirimTelemetry();
   } else if (sudahPenuh[i] && cntKosong[i] >= 4) {
+    portENTER_CRITICAL(&netMux);
     sudahPenuh[i] = false;
+    portEXIT_CRITICAL(&netMux);
     idleDirty = true;
     Serial.printf("[INFO] TONG %s KEMBALI NORMAL\n", NAMA_TONG[i]);
-    publishTelemetry(); // Langsung kirim telemetry saat kembali normal
+    mintaKirimTelemetry();
   }
 }
 
@@ -788,15 +923,18 @@ void bacaSensorBergiliran() {
   tSensor = millis();
 
   if (tick % 2 == 0) { // sensor luar (lebih sering)
-    jarakLuar[idxLuar] =
-        bacaUltrasonik(PIN_TRIG_LUAR[idxLuar], PIN_ECHO_LUAR[idxLuar]);
+    int hasil = bacaUltrasonik(PIN_TRIG_LUAR[idxLuar], PIN_ECHO_LUAR[idxLuar]);
+    portENTER_CRITICAL(&netMux);
+    jarakLuar[idxLuar] = hasil;
+    portEXIT_CRITICAL(&netMux);
     evaluasiLuar(idxLuar);
     idxLuar = (idxLuar + 1) % JUMLAH_LUAR;
   } else {          // sensor dalam
-    if (!terbuka) { // saat tutup terbuka, sensor dalam bisa melihat
-                    // tutup/tangan
-      jarakDalam[idxDalam] =
-          bacaUltrasonik(PIN_TRIG_DALAM[idxDalam], PIN_ECHO_DALAM[idxDalam]);
+    if (!terbuka) { // saat tutup terbuka, sensor dalam bisa melihat tutup/tangan
+      int hasil = bacaUltrasonik(PIN_TRIG_DALAM[idxDalam], PIN_ECHO_DALAM[idxDalam]);
+      portENTER_CRITICAL(&netMux);
+      jarakDalam[idxDalam] = hasil;
+      portEXIT_CRITICAL(&netMux);
       evaluasiDalam(idxDalam);
     }
     idxDalam = (idxDalam + 1) % JUMLAH_TONG;
@@ -821,7 +959,7 @@ void bukaTutup() {
   Serial.println("[ACT] TUTUP TERBUKA");
   if (SUARA_SELAMAT_DATANG)
     putarSuara(3);
-  publishTelemetry(); // Kirim status servo TERBUKA ke dashboard seketika
+  mintaKirimTelemetry();
 }
 
 void tutupSemua() {
@@ -836,7 +974,7 @@ void tutupSemua() {
   Serial.println("[ACT] TUTUP MENUTUP");
   pesanSementara("TERIMA KASIH", 8000);
   putarSuara(1);
-  publishTelemetry(); // Kirim status servo TERTUTUP ke dashboard seketika
+  mintaKirimTelemetry();
 }
 
 void prosesTutup() {
@@ -873,7 +1011,7 @@ void prosesTutup() {
 // ================= SETUP =================
 void setup() {
   Serial.begin(115200);
-  Serial.println("\n[INIT] Smart Bin ESP32 - Multi-Tong + MQTT Dashboard");
+  Serial.println("\n[INIT] Smart Bin ESP32 V2.1 - Multi-Tong + Dual-Core MQTT");
 
   ESP32PWM::allocateTimer(0);
   ESP32PWM::allocateTimer(1);
@@ -886,8 +1024,15 @@ void setup() {
   for (int i = 0; i < JUMLAH_TONG; i++) {
     pinMode(PIN_TRIG_DALAM[i], OUTPUT);
     pinMode(PIN_ECHO_DALAM[i], INPUT);
+    // Pastikan servo masuk posisi tutup saat boot, lalu otomatis lepas sinyal setelah SERVO_SETTLE_MS
     myservo[i].setPeriodHertz(50);
-    gerakServo(i, POSISI_TUTUP);
+    myservo[i].write(POSISI_TUTUP);
+    myservo[i].attach(PIN_SERVO[i], 500, 2400);
+    myservo[i].write(POSISI_TUTUP);
+    servoPosSekarang[i] = POSISI_TUTUP;
+    servoPosTarget[i] = POSISI_TUTUP;
+    servoAktif[i] = true;
+    servoGerakAt[i] = millis();
   }
 
   // Muat kalibrasi tersimpan dari Flash sebelum inisialisasi matrix
@@ -898,27 +1043,40 @@ void setup() {
   waktuTutup = millis();
   idleDirty = true;
   Serial.println("[OK] Perangkat keras siap");
-  Serial.println("[MATRIX] Kalibrasi: k=garis/teks 1,2,3=balik panel x,y=tukar "
-                 "panel r=balik baris h=tipe HW d=default ?=status");
+  Serial.println("[MATRIX] Kalibrasi: k=garis/teks 1,2,3=balik panel x,y=tukar panel r=balik baris h=tipe HW d=default ?=status");
   cetakStatusMatrix();
 
-  // Inisialisasi Jaringan Wi-Fi & MQTT (Non-blocking)
+  // Inisialisasi Jaringan Wi-Fi & MQTT di Core 0 agar Core 1 (Matrix/Servo/Sensor) tidak pernah terganggu
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
+
   mqttClient.setServer(MQTT_BROKER, MQTT_PORT);
   mqttClient.setCallback(mqttCallback);
+  mqttClient.setSocketTimeout(3); // Timeout singkat 3 detik
+  mqttClient.setKeepAlive(30);    // Keep-alive 30 detik
   tCobaWiFi = millis();
-  Serial.println("[WIFI] Memulai koneksi background ke Wi-Fi & MQTT...");
+
+  xTaskCreatePinnedToCore(
+      taskJaringan, // Fungsi task jaringan
+      "NetTask",    // Nama task
+      6144,         // Stack size (bytes)
+      NULL,         // Parameter
+      1,            // Prioritas
+      NULL,         // Handle
+      0             // Jalankan eksklusif di Core 0
+  );
+  Serial.println("[WIFI] Task Wi-Fi & MQTT berjalan di Core 0 (Matrix di Core 1 100% bebas lag)");
 }
 
-// ================= LOOP =================
+// ================= LOOP (CORE 1 - REAL-TIME HARDWARE) =================
 void loop() {
   handleSerial();
+  prosesPerintahMqtt();
   updateMatrix();
   bacaSensorBergiliran();
   prosesTutup();
   updateServo();
   updateDFPlayer();
-  updateJaringan(); // Kelola koneksi Wi-Fi & kirim telemetry MQTT tanpa
-                    // membebani loop
 }
