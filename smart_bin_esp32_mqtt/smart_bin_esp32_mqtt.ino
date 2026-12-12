@@ -160,8 +160,8 @@ const unsigned long INTERVAL_SENSOR = 30;      // ms antar pembacaan (1 sensor/t
 
 const int VOLUME_MP3 = 30;                  // 0-30
 const bool SUARA_SELAMAT_DATANG = true;     // track 0003
-const bool SERVO_DETACH_SAAT_TUTUP = true;  // true = matikan sinyal PWM saat posisi menutup agar servo awet
-const unsigned long SERVO_SETTLE_MS = 600;  // jeda setelah sampai 0° sebelum sinyal diputus
+const bool SERVO_DETACH_SAAT_TUTUP = true;  // true = matikan sinyal PWM (0V via release) saat posisi menutup agar servo awet
+const unsigned long SERVO_SETTLE_MS = 1000; // jeda 1 detik setelah sampai 0° agar tutup rapat dulu sebelum PWM dimatikan
 
 // ================= STATE =================
 bool terbuka = false;
@@ -289,17 +289,17 @@ int servoPosTarget[JUMLAH_TONG] = {POSISI_TUTUP, POSISI_TUTUP, POSISI_TUTUP};
 unsigned long servoLangkahAt[JUMLAH_TONG] = {0, 0, 0};
 
 void matikanSinyalServo(int i) {
+  // Gunakan release() bawaan ESP32Servo (ledcWrite duty = 0 -> 0V murni tanpa pulsa PWM)
+  // Tanpa detach/re-attach LEDC agar aman dari bug re-attach di ESP32 Core 3.x
   if (myservo[i].attached()) {
-    myservo[i].detach();
+    myservo[i].release();
   }
-  pinMode(PIN_SERVO[i], OUTPUT);
-  digitalWrite(PIN_SERVO[i], LOW); // Pastikan pin sinyal 0V (tanpa pulsa/arus penahan)
   servoAktif[i] = false;
 }
 
 void gerakServo(int i, int pos) {
-  // Jika sudah di posisi tutup dan sinyal sudah mati, jangan bangunkan servo lagi
-  if (pos == POSISI_TUTUP && servoPosSekarang[i] == POSISI_TUTUP && !myservo[i].attached()) {
+  // Jika sudah di posisi tutup dan sinyal sudah mati (idle), jangan bangunkan servo lagi
+  if (pos == POSISI_TUTUP && servoPosSekarang[i] == POSISI_TUTUP && !servoAktif[i]) {
     portENTER_CRITICAL(&netMux);
     servoPosTarget[i] = POSISI_TUTUP;
     portEXIT_CRITICAL(&netMux);
@@ -308,9 +308,7 @@ void gerakServo(int i, int pos) {
 
   if (!myservo[i].attached()) {
     myservo[i].setPeriodHertz(50);
-    myservo[i].write(servoPosSekarang[i]); // Set posisi awal dulu agar tidak menyentak ke 90°
     myservo[i].attach(PIN_SERVO[i], 500, 2400);
-    myservo[i].write(servoPosSekarang[i]);
   }
 
   portENTER_CRITICAL(&netMux);
@@ -319,6 +317,7 @@ void gerakServo(int i, int pos) {
 
   servoAktif[i] = true;
   servoGerakAt[i] = millis();
+  servoLangkahAt[i] = 0; // Langsung eksekusi langkah pertama tanpa jeda
 }
 
 void updateServo() {
@@ -345,9 +344,9 @@ void updateServo() {
                target == POSISI_TUTUP &&
                servoAktif[i] &&
                (now - servoGerakAt[i] >= SERVO_SETTLE_MS)) {
-      // Begitu servo sudah benar-benar menutup rapat, putus sinyal PWM agar servo dingin & awet
+      // Begitu servo sudah benar-benar menutup rapat, matikan pulsa PWM (0V) agar servo dingin & awet
       matikanSinyalServo(i);
-      Serial.printf("[SERVO] Tong %s tertutup -> sinyal PWM dimatikan (idle aman)\n", NAMA_TONG[i]);
+      Serial.printf("[SERVO] Tong %s tertutup -> sinyal PWM dimatikan (0V idle aman)\n", NAMA_TONG[i]);
     }
   }
 }
@@ -1024,9 +1023,9 @@ void setup() {
   for (int i = 0; i < JUMLAH_TONG; i++) {
     pinMode(PIN_TRIG_DALAM[i], OUTPUT);
     pinMode(PIN_ECHO_DALAM[i], INPUT);
-    // Pastikan servo masuk posisi tutup saat boot, lalu otomatis lepas sinyal setelah SERVO_SETTLE_MS
+    // Attach sekali saja saat boot agar channel LEDC ESP32 Core 3.x selalu stabil,
+    // lalu otomatis dilepas ke 0V (release) setelah tutup rapat di posisi 0°
     myservo[i].setPeriodHertz(50);
-    myservo[i].write(POSISI_TUTUP);
     myservo[i].attach(PIN_SERVO[i], 500, 2400);
     myservo[i].write(POSISI_TUTUP);
     servoPosSekarang[i] = POSISI_TUTUP;
